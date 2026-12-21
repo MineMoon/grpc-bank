@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"grpc-bank/internal/payment/domain"
 	auditservice "grpc-bank/internal/audit/service"
+	"grpc-bank/internal/payment/domain"
 	accountpb "grpc-bank/pkg/api/account"
 
 	"github.com/shopspring/decimal"
@@ -177,6 +177,5 @@ func (s *PaymentService) publishAudit(ctx context.Context, userID, action, ip st
 		}
 	}
 	// Async delivery to Audit Service transport is mocked.
-	s.auditPublisher.Publish(ctx, userID, action, ip, body)
+	s.auditPublisher.Publish(ctx, userID, action, ip, "", body)
 }
-

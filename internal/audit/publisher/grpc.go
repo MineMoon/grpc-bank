@@ -17,7 +17,7 @@ func NewGRPCPublisher(client auditpb.AuditServiceClient) *GRPCPublisher {
 	return &GRPCPublisher{client: client, timeout: 3 * time.Second}
 }
 
-func (p *GRPCPublisher) Publish(ctx context.Context, userID, action, ipAddress, payloadJSON string) {
+func (p *GRPCPublisher) Publish(ctx context.Context, userID, action, ipAddress, userAgent, payloadJSON string) {
 	if p == nil || p.client == nil {
 		return
 	}
@@ -28,6 +28,7 @@ func (p *GRPCPublisher) Publish(ctx context.Context, userID, action, ipAddress, 
 		Action:      action,
 		IpAddress:   ipAddress,
 		PayloadJson: payloadJSON,
+		UserAgent:   userAgent,
 	})
 	if err != nil {
 		log.Printf("audit publish failed action=%s: %v", action, err)

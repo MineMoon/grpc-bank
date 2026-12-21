@@ -3,8 +3,8 @@ package handler
 import (
 	"context"
 
-	auditpb "grpc-bank/pkg/api/audit"
 	"grpc-bank/internal/audit/service"
+	auditpb "grpc-bank/pkg/api/audit"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -23,7 +23,7 @@ func (h *AuditHandler) LogEvent(ctx context.Context, req *auditpb.LogEventReques
 	if req.GetAction() == "" {
 		return nil, status.Error(codes.InvalidArgument, "action is required")
 	}
-	event, err := h.svc.LogEvent(ctx, req.GetUserId(), req.GetAction(), req.GetIpAddress(), req.GetPayloadJson())
+	event, err := h.svc.LogEvent(ctx, req.GetUserId(), req.GetAction(), req.GetIpAddress(), req.GetUserAgent(), req.GetPayloadJson())
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "log event failed: %v", err)
 	}

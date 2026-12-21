@@ -20,7 +20,7 @@ func NewAuditService(repo AuditRepository) *AuditService {
 	return &AuditService{repo: repo}
 }
 
-func (s *AuditService) LogEvent(ctx context.Context, userID, action, ipAddress, payloadJSON string) (*domain.AuditEvent, error) {
+func (s *AuditService) LogEvent(ctx context.Context, userID, action, ipAddress, userAgent, payloadJSON string) (*domain.AuditEvent, error) {
 	action = strings.TrimSpace(action)
 	if action == "" {
 		return nil, fmt.Errorf("action is required")
@@ -30,8 +30,10 @@ func (s *AuditService) LogEvent(ctx context.Context, userID, action, ipAddress, 
 	}
 	event := &domain.AuditEvent{
 		UserID:    userID,
+		Actor:     userID,
 		Action:    action,
 		IPAddress: ipAddress,
+		UserAgent: userAgent,
 		Payload:   payloadJSON,
 	}
 	if err := s.repo.AppendEvent(ctx, event); err != nil {
@@ -43,15 +45,18 @@ func (s *AuditService) LogEvent(ctx context.Context, userID, action, ipAddress, 
 // Publisher is used by other services to emit audit events asynchronously.
 // MockPublisher is used for tests and when external/async transport is mocked.
 type Publisher interface {
-	Publish(ctx context.Context, userID, action, ipAddress, payloadJSON string)
+	Publish(ctx context.Context, userID, action, ipAddress, userAgent, payloadJSON string)
 }
 
 type MockPublisher struct {
 	Events []domain.AuditEvent
 }
 
-func (m *MockPublisher) Publish(_ context.Context, userID, action, ipAddress, payloadJSON string) {
-	m.Events = append(m.Events, domain.AuditEvent{UserID: userID, Action: action, IPAddress: ipAddress, Payload: payloadJSON})
+func (m *MockPublisher) Publish(_ context.Context, userID, action, ipAddress, userAgent, payloadJSON string) {
+	m.Events = append(m.Events, domain.AuditEvent{
+		UserID: userID, Actor: userID, Action: action,
+		IPAddress: ipAddress, UserAgent: userAgent, Payload: payloadJSON,
+	})
 }
 
 type AsyncPublisher struct {
@@ -65,9 +70,9 @@ func NewAsyncPublisher(inner Publisher) *AsyncPublisher {
 	return &AsyncPublisher{inner: inner}
 }
 
-func (p *AsyncPublisher) Publish(ctx context.Context, userID, action, ipAddress, payloadJSON string) {
+func (p *AsyncPublisher) Publish(ctx context.Context, userID, action, ipAddress, userAgent, payloadJSON string) {
 	if p == nil || p.inner == nil {
 		return
 	}
-	go p.inner.Publish(context.WithoutCancel(ctx), userID, action, ipAddress, payloadJSON)
+	go p.inner.Publish(context.WithoutCancel(ctx), userID, action, ipAddress, userAgent, payloadJSON)
 }

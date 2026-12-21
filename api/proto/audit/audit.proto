@@ -13,6 +13,7 @@ message LogEventRequest {
   string action = 2;
   string ip_address = 3;
   string payload_json = 4;
+  string user_agent = 5;
 }
 
 message LogEventResponse {

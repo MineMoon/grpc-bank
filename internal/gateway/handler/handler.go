@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"grpc-bank/internal/gateway/auth"
 	auditservice "grpc-bank/internal/audit/service"
+	"grpc-bank/internal/gateway/auth"
 	accountpb "grpc-bank/pkg/api/account"
 	paymentpb "grpc-bank/pkg/api/payment"
 	reportpb "grpc-bank/pkg/api/report"
@@ -62,7 +62,21 @@ func (h *GatewayHandler) publishAudit(r *http.Request, userID, action string, pa
 		}
 	}
 	ip := r.RemoteAddr
-	h.auditPublisher.Publish(r.Context(), userID, action, ip, payload)
+	h.auditPublisher.Publish(r.Context(), userID, action, ip, r.UserAgent(), payload)
+}
+
+// auditPayload builds a valid JSON object from key/value pairs so audit
+// records never fail on quotes or other characters coming from user input.
+func auditPayload(kv ...string) string {
+	fields := make(map[string]string, len(kv)/2)
+	for i := 0; i+1 < len(kv); i += 2 {
+		fields[kv[i]] = kv[i+1]
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return "{}"
+	}
+	return string(body)
 }
 
 func (h *GatewayHandler) Login(w http.ResponseWriter, r *http.Request) {
@@ -73,12 +87,12 @@ func (h *GatewayHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	login := strings.TrimSpace(req.Login)
 	if login == "" || strings.TrimSpace(req.Password) == "" {
-		h.publishAudit(r, "", "LOGIN_FAILED", `{"reason":"missing_credentials"}`)
+		h.publishAudit(r, "", "LOGIN_FAILED", auditPayload("reason", "missing_credentials"))
 		http.Error(w, "login and password are required", http.StatusBadRequest)
 		return
 	}
 	if h.authService == nil {
-		h.publishAudit(r, login, "LOGIN_FAILED", `{"reason":"auth_not_configured"}`)
+		h.publishAudit(r, login, "LOGIN_FAILED", auditPayload("reason", "auth_not_configured", "login", login))
 		http.Error(w, "authentication is not configured", http.StatusInternalServerError)
 		return
 	}
@@ -88,7 +102,7 @@ func (h *GatewayHandler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, auth.ErrUserInactive) {
 			reason = "user_inactive"
 		}
-		h.publishAudit(r, login, "LOGIN_FAILED", `{"reason":"`+reason+`"}`)
+		h.publishAudit(r, login, "LOGIN_FAILED", auditPayload("reason", reason, "login", login))
 		if errors.Is(err, auth.ErrUserInactive) {
 			http.Error(w, "user is inactive", http.StatusForbidden)
 			return
@@ -100,7 +114,7 @@ func (h *GatewayHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if user != nil && user.ID != "" {
 		userID = user.ID
 	}
-	h.publishAudit(r, userID, "LOGIN_SUCCESS", `{"login":"`+strings.ReplaceAll(login, `"`, "")+`"}`)
+	h.publishAudit(r, userID, "LOGIN_SUCCESS", auditPayload("login", login))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(LoginResponse{Token: token, TokenType: "Bearer", ExpiresIn: 3600})
 }
@@ -190,7 +204,7 @@ func (h *GatewayHandler) IssueCard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	card := toCardResponse(grpcResp.GetCard())
-	h.publishAudit(r, "", "CARD_ISSUED", `{"card_id":"`+card.ID+`","account_id":"`+card.AccountID+`","pan_mask":"`+card.PanMask+`"}`)
+	h.publishAudit(r, "", "CARD_ISSUED", auditPayload("card_id", card.ID, "account_id", card.AccountID, "pan_mask", card.PanMask))
 	_ = json.NewEncoder(w).Encode(card)
 }
 
@@ -226,7 +240,7 @@ func (h *GatewayHandler) BlockCard(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	card := toCardResponse(grpcResp.GetCard())
-	h.publishAudit(r, "", "CARD_BLOCKED", `{"card_id":"`+card.ID+`","account_id":"`+card.AccountID+`"}`)
+	h.publishAudit(r, "", "CARD_BLOCKED", auditPayload("card_id", card.ID, "account_id", card.AccountID))
 	_ = json.NewEncoder(w).Encode(card)
 }
 
@@ -334,4 +348,3 @@ func handleGRPCErr(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
-
