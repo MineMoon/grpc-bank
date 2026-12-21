@@ -43,7 +43,7 @@ func (h *PaymentHandler) CreatePayment(ctx context.Context, req *paymentpb.Creat
 		amount,
 	)
 	if err != nil {
-		return  nil, status.Errorf(codes.FailedPrecondition, "failed payment: %v", err)
+		return nil, status.Errorf(codes.FailedPrecondition, "failed payment: %v", err)
 	}
 
 	return &paymentpb.CreatePaymentResponse{

@@ -14,6 +14,7 @@ import (
 	auditservice "grpc-bank/internal/audit/service"
 	"grpc-bank/internal/payment/config"
 	"grpc-bank/internal/payment/handler"
+	"grpc-bank/internal/payment/integration"
 	"grpc-bank/internal/payment/repository"
 	"grpc-bank/internal/payment/service"
 	accountpb "grpc-bank/pkg/api/account"
@@ -87,8 +88,23 @@ func main() {
 		}
 	}()
 
-	transferPublisher := service.NewKafkaPublisher(splitCSV(cfg.KafkaBrokers), cfg.KafkaTransferTopic)
+	brokers := splitCSV(cfg.KafkaBrokers)
+	transferPublisher := service.NewKafkaPublisher(brokers, cfg.KafkaTransferTopic)
 	defer func() { _ = transferPublisher.Close() }()
+
+	dlqWriter := integration.NewDLQWriter(brokers, cfg.KafkaDLQTopic)
+	defer func() { _ = dlqWriter.Close() }()
+	integrationProcessor := integration.NewProcessor(
+		integration.MockAdapter{},
+		repository.NewProcessedEventRepository(dbPool),
+		dlqWriter,
+		cfg.KafkaDLQTopic,
+	)
+	go func() {
+		if err := integration.Run(ctx, integration.NewReader(brokers, cfg.KafkaTransferTopic, cfg.KafkaConsumerGroup), integrationProcessor); err != nil && ctx.Err() == nil {
+			log.Printf("integration consumer stopped: %v", err)
+		}
+	}()
 
 	paymentRepo := repository.NewPaymentRepository(dbPool)
 	paymentService := service.NewPaymentServiceWithDeps(paymentRepo, accountClient, transferPublisher, auditservice.NewAsyncPublisher(auditpublisher.NewGRPCPublisher(auditpb.NewAuditServiceClient(auditConn))))

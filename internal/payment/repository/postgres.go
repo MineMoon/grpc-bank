@@ -62,7 +62,7 @@ func (r *PaymentRepository) CreatePending(ctx context.Context, tx *domain.Transa
 
 	err := r.pool.QueryRow(ctx, query,
 		tx.IdempotencyKey,
-		tx.FromAccountID, 
+		tx.FromAccountID,
 		tx.ToAccountID,
 		tx.Amount,
 		domain.StatusPending,
@@ -97,4 +97,3 @@ func (r *PaymentRepository) UpdateStatus(ctx context.Context, id string, status 
 	}
 	return nil
 }
-

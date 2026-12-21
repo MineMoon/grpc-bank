@@ -24,6 +24,8 @@ func TestLoad(t *testing.T) {
 		t.Setenv("AUDIT_SERVICE_ADDR", "audit:60054")
 		t.Setenv("KAFKA_BROKERS", "kafka:9092")
 		t.Setenv("KAFKA_TRANSFER_TOPIC", "banking.transfers.v1")
+		t.Setenv("KAFKA_DLQ_TOPIC", "banking.transfers.dlq.v1")
+		t.Setenv("KAFKA_CONSUMER_GROUP", "payment-integration")
 
 		cfg, err := Load()
 		if err != nil {
@@ -42,7 +44,8 @@ func TestLoad(t *testing.T) {
 		if cfg.AuditServiceAddr != "audit:60054" {
 			t.Fatalf("unexpected audit service address %q", cfg.AuditServiceAddr)
 		}
-		if cfg.KafkaBrokers != "kafka:9092" || cfg.KafkaTransferTopic != "banking.transfers.v1" {
+		if cfg.KafkaBrokers != "kafka:9092" || cfg.KafkaTransferTopic != "banking.transfers.v1" ||
+			cfg.KafkaDLQTopic != "banking.transfers.dlq.v1" || cfg.KafkaConsumerGroup != "payment-integration" {
 			t.Fatalf("unexpected kafka config: %#v", cfg)
 		}
 	})
@@ -55,6 +58,8 @@ func TestLoad(t *testing.T) {
 		t.Setenv("AUDIT_SERVICE_ADDR", "audit:60054")
 		t.Setenv("KAFKA_BROKERS", "kafka:9092")
 		t.Setenv("KAFKA_TRANSFER_TOPIC", "banking.transfers.v1")
+		t.Setenv("KAFKA_DLQ_TOPIC", "banking.transfers.dlq.v1")
+		t.Setenv("KAFKA_CONSUMER_GROUP", "payment-integration")
 
 		cfg, err := Load()
 		if err != nil {
@@ -73,6 +78,8 @@ func TestLoad(t *testing.T) {
 		t.Setenv("AUDIT_SERVICE_ADDR", "audit:60054")
 		t.Setenv("KAFKA_BROKERS", "")
 		t.Setenv("KAFKA_TRANSFER_TOPIC", "banking.transfers.v1")
+		t.Setenv("KAFKA_DLQ_TOPIC", "banking.transfers.dlq.v1")
+		t.Setenv("KAFKA_CONSUMER_GROUP", "payment-integration")
 
 		_, err := Load()
 		if err == nil {
