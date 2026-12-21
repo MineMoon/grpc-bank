@@ -32,7 +32,7 @@ api-gateway ──▶ account-service      :50051 ──▶ accounts_db
 ## Требования
 
 - Go 1.26 или новее. На этой машине Makefile сам находит Go в `~/.local/share/grpc-bank-tools/go/bin/go`.
-- Docker и Docker Compose. Нужны образы `postgres:16-alpine`, `redis:7-alpine`, `quay.io/minio/minio:latest`, `redpandadata/redpanda:latest`.
+- Docker и Docker Compose. Нужны образы `postgres:16-alpine`, `redis:7-alpine`, `bitnamilegacy/minio:latest`, `redpandadata/redpanda:latest`.
 - Доступ к `/var/run/docker.sock`. Текущий пользователь не состоит в группе `docker`, поэтому запуск контейнеров здесь требует прав администратора.
 - `golang-migrate`, `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc`. Плагины и migrate ставит `make tools`; `protoc` должен быть в системе.
 - Сетевой доступ к `proxy.golang.org` при первой установке зависимостей и инструментов.
