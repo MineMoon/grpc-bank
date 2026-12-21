@@ -5,22 +5,39 @@ $(info >>> .env не найден, создан из .env.example)
 endif
 -include .env
 
-GO ?= $(shell which go)
-MIGRATE ?= $(shell go env GOPATH)/bin/migrate
+SHELL := /bin/bash
+TOOLS_DIR ?= $(HOME)/.local/share/grpc-bank-tools
+TOOLS_BIN ?= $(TOOLS_DIR)/bin
 COMPOSE_FILE ?= deployments/docker-compose.yml
+
+# Go может быть в PATH, в локальном наборе инструментов или в ~/tools/go.
+GO_CANDIDATES := $(shell command -v go 2>/dev/null) $(TOOLS_DIR)/go/bin/go $(HOME)/tools/go/bin/go
+GO ?= $(firstword $(GO_CANDIDATES))
+ifeq ($(strip $(GO)),)
+$(error Go не найден. Установите Go или передайте: make GO=/path/to/go)
+endif
+
+MIGRATE_CANDIDATES := $(wildcard $(TOOLS_BIN)/migrate) $(shell command -v migrate 2>/dev/null) $(shell $(GO) env GOPATH 2>/dev/null)/bin/migrate
+MIGRATE ?= $(firstword $(MIGRATE_CANDIDATES))
+
+DOCKER ?= docker
+DC := $(DOCKER) compose --env-file .env -f $(COMPOSE_FILE)
+PROTOC ?= protoc
 
 # Пароль, хост и порт берутся из одного места, полный DSN можно задать явно.
 # Пустое значение в .env не считается заданным: собираем DSN из POSTGRES_*/имени базы.
 ACCOUNT_SERVICE_DB_URL := $(if $(strip $(ACCOUNT_SERVICE_DB_URL)),$(strip $(ACCOUNT_SERVICE_DB_URL)),postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(ACCOUNTS_DB_NAME)?sslmode=$(POSTGRES_SSLMODE))
 PAYMENT_SERVICE_DB_URL := $(if $(strip $(PAYMENT_SERVICE_DB_URL)),$(strip $(PAYMENT_SERVICE_DB_URL)),postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(PAYMENTS_DB_NAME)?sslmode=$(POSTGRES_SSLMODE))
 AUDIT_SERVICE_DB_URL := $(if $(strip $(AUDIT_SERVICE_DB_URL)),$(strip $(AUDIT_SERVICE_DB_URL)),postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(AUDIT_DB_NAME)?sslmode=$(POSTGRES_SSLMODE))
+REPORT_SERVICE_DB_URL := $(if $(strip $(REPORT_SERVICE_DB_URL)),$(strip $(REPORT_SERVICE_DB_URL)),postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(PAYMENTS_DB_NAME)?sslmode=$(POSTGRES_SSLMODE))
 
 export
 
-.PHONY: start run infra down reset build clean clean-bin clean-db clean-all proto proto-clean migrate-up migrate-down
+.PHONY: start run infra down reset build clean clean-bin clean-db clean-all \
+	migrate-up migrate-down proto proto-clean tools test vet fmt check smoke ps logs
 
-# 1. Запуск: поднимает Docker, накатывает миграции, собирает бинарники и запускает все сервисы.
-#    Ctrl+C останавливает сервисы, контейнер Postgres продолжает работать (make down).
+# 1. Запуск: поднимает инфраструктуру, накатывает миграции, собирает бинарники и запускает сервисы.
+#    Ctrl+C останавливает сервисы, контейнеры продолжают работать до make down.
 start: infra migrate-up build
 	@./scripts/run.sh
 
@@ -28,19 +45,19 @@ start: infra migrate-up build
 run:
 	@./scripts/run.sh
 
-# 3. Инфраструктура: Postgres и ожидание готовности
+# 3. Инфраструктура: PostgreSQL, Redis, MinIO и Redpanda; --wait ждёт healthcheck.
 infra:
-	docker compose --env-file .env -f $(COMPOSE_FILE) up -d --wait
+	$(DC) up -d --wait
 
-# 4. Остановка базы
+# 4. Остановка контейнеров
 down:
-	docker compose --env-file .env -f $(COMPOSE_FILE) down
+	$(DC) down
 
-# 5. Перезапуск базы (данные сохраняются) и ПЕРЕСБОРКА бинарников
+# 5. Перезапуск инфраструктуры (данные сохраняются) и пересборка бинарников
 reset:
-	docker compose --env-file .env -f $(COMPOSE_FILE) restart
+	$(DC) restart
 	@echo ">>> Ожидание готовности PostgreSQL после перезапуска..."
-	@until docker exec bank_postgres pg_isready -U "$$POSTGRES_USER" > /dev/null 2>&1; do sleep 1; done
+	@until $(DOCKER) exec bank_postgres pg_isready -U "$$POSTGRES_USER" > /dev/null 2>&1; do sleep 1; done
 	@$(MAKE) build
 	@echo ">>> Контейнеры перезапущены (данные сохранены), бинарники пересобраны в bin/!"
 
@@ -53,17 +70,41 @@ build:
 	$(GO) build -o bin/audit-service ./cmd/audit-service
 	$(GO) build -o bin/api-gateway ./cmd/api-gateway
 
-# 7. Очистка бинарников (proto НЕ ТРОГАЕТ)
+# 7. Локальные проверки без Docker и базы
+test:
+	$(GO) test ./...
+
+vet:
+	$(GO) vet ./...
+
+fmt:
+	$(GO) fmt ./...
+
+check: build vet test
+	@echo ">>> Сборка, vet и юнит-тесты пройдены."
+
+# 8. Быстрая проверка поднятого шлюза
+smoke:
+	@curl -fsS "http://127.0.0.1:$${GATEWAY_HTTP_PORT:-8080}/api/v1/health"
+	@echo
+
+ps:
+	$(DC) ps
+
+logs:
+	$(DC) logs -f
+
+# 9. Очистка бинарников (proto НЕ ТРОГАЕТ)
 clean: clean-bin
 
 clean-bin:
 	rm -rf bin/
 
-# 8. Очистка данных базы (удаляет том pgdata, образы НЕ трогает)
+# 10. Очистка данных базы (удаляет все тома compose, образы НЕ трогает)
 clean-db:
-	docker compose --env-file .env -f $(COMPOSE_FILE) down -v
+	$(DC) down -v
 
-# 9. Полная очистка: бинарники + данные базы (proto и Docker-образы НЕ трогает)
+# 11. Полная очистка: бинарники + данные (proto и Docker-образы НЕ трогает)
 clean-all: clean-bin clean-db
 	@echo ">>> Бинарники и данные баз данных очищены."
 
@@ -82,11 +123,11 @@ migrate-down:
 	$(MIGRATE) -path migrations/accounts_db -database "$(ACCOUNT_SERVICE_DB_URL)" down -all
 
 # ==============================================================================
-# PROTOBUF
+# PROTOBUF И ИНСТРУМЕНТЫ
 # ==============================================================================
 
 proto:
-	protoc --proto_path=api/proto \
+	PATH="$(TOOLS_BIN):$$PATH" $(PROTOC) --proto_path=api/proto \
 	       --go_out=. --go_opt=module=grpc-bank \
 	       --go-grpc_out=. --go-grpc_opt=module=grpc-bank \
 	       api/proto/account/account.proto \
@@ -96,3 +137,11 @@ proto:
 
 proto-clean:
 	rm -rf pkg/api/*
+
+# Установка инструментов в локальный каталог, не требует прав root.
+tools:
+	@mkdir -p $(TOOLS_BIN)
+	GOBIN=$(TOOLS_BIN) $(GO) install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+	GOBIN=$(TOOLS_BIN) $(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+	GOBIN=$(TOOLS_BIN) $(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+	@echo ">>> Инструменты установлены в $(TOOLS_BIN)"
