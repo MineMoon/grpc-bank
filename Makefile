@@ -6,19 +6,25 @@ endif
 -include .env
 
 SHELL := /bin/bash
-TOOLS_DIR ?= $(HOME)/.local/share/grpc-bank-tools
+# Под sudo HOME меняется на /root; инструменты остаются в домашнем каталоге вызывающего пользователя.
+REAL_HOME := $(if $(SUDO_USER),$(shell getent passwd $(SUDO_USER) | cut -d: -f6),$(HOME))
+TOOLS_DIR ?= $(REAL_HOME)/.local/share/grpc-bank-tools
 TOOLS_BIN ?= $(TOOLS_DIR)/bin
 COMPOSE_FILE ?= deployments/docker-compose.yml
 
-# Go может быть в PATH, в локальном наборе инструментов или в ~/tools/go.
-GO_CANDIDATES := $(shell command -v go 2>/dev/null) $(TOOLS_DIR)/go/bin/go $(HOME)/tools/go/bin/go
+# Локальный Go предпочтительнее системного: под sudo PATH может указывать на нерабочий go.
+GO_CANDIDATES := $(TOOLS_DIR)/go/bin/go $(shell command -v go 2>/dev/null) $(REAL_HOME)/tools/go/bin/go
 GO ?= $(firstword $(GO_CANDIDATES))
 ifeq ($(strip $(GO)),)
 $(error Go не найден. Установите Go или передайте: make GO=/path/to/go)
 endif
 
-MIGRATE_CANDIDATES := $(wildcard $(TOOLS_BIN)/migrate) $(shell command -v migrate 2>/dev/null) $(shell $(GO) env GOPATH 2>/dev/null)/bin/migrate
+GO_GOPATH := $(shell $(GO) env GOPATH 2>/dev/null)
+MIGRATE_CANDIDATES := $(wildcard $(TOOLS_BIN)/migrate) $(shell command -v migrate 2>/dev/null) $(if $(GO_GOPATH),$(GO_GOPATH)/bin/migrate)
 MIGRATE ?= $(firstword $(MIGRATE_CANDIDATES))
+ifeq ($(strip $(MIGRATE)),)
+$(error migrate не найден. Выполните make tools или передайте MIGRATE=/path/to/migrate)
+endif
 
 DOCKER ?= docker
 DC := $(DOCKER) compose --env-file .env -f $(COMPOSE_FILE)
