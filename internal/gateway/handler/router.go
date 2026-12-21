@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"net/http"
+
 	"grpc-bank/internal/gateway/auth"
 
 	"github.com/go-chi/chi/v5"
@@ -21,6 +23,10 @@ func NewRouterWithAuth(h *GatewayHandler, authSvc *auth.Service) *chi.Mux {
 	}
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok\n"))
+		})
 		r.Post("/auth/login", h.Login)
 		r.Group(func(r chi.Router) {
 			if authSvc != nil {
