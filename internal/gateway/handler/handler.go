@@ -21,6 +21,7 @@ import (
 type Authenticator interface {
 	Authenticate(ctx context.Context, login, password string) (string, *auth.User, error)
 	ParseToken(tokenStr string) (*auth.Claims, error)
+	RevokeToken(ctx context.Context, tokenStr string) error
 }
 
 type GatewayHandler struct {
@@ -29,6 +30,7 @@ type GatewayHandler struct {
 	reportClient   reportpb.ReportServiceClient
 	auditPublisher auditservice.Publisher
 	authService    Authenticator
+	ownerLookup    auth.AccountOwnerStore
 }
 
 func NewGatewayHandler(accountClient accountpb.AccountServiceClient, paymentClient paymentpb.PaymentServiceClient, reportClient reportpb.ReportServiceClient) *GatewayHandler {
@@ -39,9 +41,13 @@ func NewGatewayHandlerWithAudit(accountClient accountpb.AccountServiceClient, pa
 	return NewGatewayHandlerWithDeps(accountClient, paymentClient, reportClient, auditPublisher, nil)
 }
 
-func NewGatewayHandlerWithDeps(accountClient accountpb.AccountServiceClient, paymentClient paymentpb.PaymentServiceClient, reportClient reportpb.ReportServiceClient, auditPublisher auditservice.Publisher, authService Authenticator) *GatewayHandler {
+func NewGatewayHandlerWithDeps(accountClient accountpb.AccountServiceClient, paymentClient paymentpb.PaymentServiceClient, reportClient reportpb.ReportServiceClient, auditPublisher auditservice.Publisher, authService Authenticator, ownerLookups ...auth.AccountOwnerStore) *GatewayHandler {
 	if auditPublisher == nil {
 		auditPublisher = auditservice.NewAsyncPublisher(&auditservice.MockPublisher{})
+	}
+	var ownerLookup auth.AccountOwnerStore
+	if len(ownerLookups) > 0 {
+		ownerLookup = ownerLookups[0]
 	}
 	return &GatewayHandler{
 		accountClient:  accountClient,
@@ -49,6 +55,7 @@ func NewGatewayHandlerWithDeps(accountClient accountpb.AccountServiceClient, pay
 		reportClient:   reportClient,
 		auditPublisher: auditPublisher,
 		authService:    authService,
+		ownerLookup:    ownerLookup,
 	}
 }
 
@@ -63,6 +70,60 @@ func (h *GatewayHandler) publishAudit(r *http.Request, userID, action string, pa
 	}
 	ip := r.RemoteAddr
 	h.auditPublisher.Publish(r.Context(), userID, action, ip, r.UserAgent(), payload)
+}
+
+// authorizeAccount enforces ownership for CLIENT tokens. Employee roles and
+// unauthenticated test handlers keep the previous behavior.
+func (h *GatewayHandler) authorizeAccount(w http.ResponseWriter, r *http.Request, accountID string) bool {
+	claims := auth.UserFromContext(r.Context())
+	if claims == nil || claims.Role != auth.RoleClient {
+		return true
+	}
+	if h.ownerLookup == nil {
+		http.Error(w, "account ownership check is unavailable", http.StatusInternalServerError)
+		return false
+	}
+	owner, err := h.ownerLookup.OwnerOfAccount(r.Context(), accountID)
+	if errors.Is(err, auth.ErrAccountNotFound) {
+		http.Error(w, "account not found", http.StatusNotFound)
+		return false
+	}
+	if err != nil {
+		http.Error(w, "account ownership check failed", http.StatusInternalServerError)
+		return false
+	}
+	if !strings.EqualFold(owner, claims.UserID) {
+		h.publishAudit(r, claims.UserID, "ACCESS_DENIED", auditPayload("account_id", accountID))
+		http.Error(w, "access denied", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func (h *GatewayHandler) authorizeCard(w http.ResponseWriter, r *http.Request, cardID string) bool {
+	claims := auth.UserFromContext(r.Context())
+	if claims == nil || claims.Role != auth.RoleClient {
+		return true
+	}
+	if h.ownerLookup == nil {
+		http.Error(w, "card ownership check is unavailable", http.StatusInternalServerError)
+		return false
+	}
+	owner, err := h.ownerLookup.OwnerOfCard(r.Context(), cardID)
+	if errors.Is(err, auth.ErrAccountNotFound) {
+		http.Error(w, "card not found", http.StatusNotFound)
+		return false
+	}
+	if err != nil {
+		http.Error(w, "card ownership check failed", http.StatusInternalServerError)
+		return false
+	}
+	if !strings.EqualFold(owner, claims.UserID) {
+		h.publishAudit(r, claims.UserID, "ACCESS_DENIED", auditPayload("card_id", cardID))
+		http.Error(w, "access denied", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 // auditPayload builds a valid JSON object from key/value pairs so audit
@@ -119,11 +180,40 @@ func (h *GatewayHandler) Login(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(LoginResponse{Token: token, TokenType: "Bearer", ExpiresIn: 3600})
 }
 
+func bearerToken(r *http.Request) string {
+	parts := strings.SplitN(strings.TrimSpace(r.Header.Get("Authorization")), " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(parts[1])
+}
+
+func (h *GatewayHandler) Logout(w http.ResponseWriter, r *http.Request) {
+	token := bearerToken(r)
+	if token == "" {
+		http.Error(w, "invalid authorization header", http.StatusUnauthorized)
+		return
+	}
+	if h.authService == nil {
+		http.Error(w, "authentication is not configured", http.StatusInternalServerError)
+		return
+	}
+	if err := h.authService.RevokeToken(r.Context(), token); err != nil {
+		http.Error(w, "logout failed", http.StatusInternalServerError)
+		return
+	}
+	h.publishAudit(r, "", "LOGOUT", auditPayload("status", "SUCCESS"))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *GatewayHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	var req CreateAccountRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
+	}
+	if claims := auth.UserFromContext(r.Context()); claims != nil && claims.Role == auth.RoleClient {
+		req.UserId = claims.UserID
 	}
 
 	grpcResp, err := h.accountClient.CreateAccount(r.Context(), &accountpb.CreateAccountRequest{
@@ -151,6 +241,9 @@ func (h *GatewayHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account id is required", http.StatusBadRequest)
 		return
 	}
+	if !h.authorizeAccount(w, r, accountID) {
+		return
+	}
 
 	grpcResp, err := h.accountClient.GetAccount(r.Context(), &accountpb.GetAccountRequest{AccountId: accountID})
 	if err != nil {
@@ -176,6 +269,9 @@ func (h *GatewayHandler) Deposit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.authorizeAccount(w, r, req.AccountId) {
+		return
+	}
 	grpcResp, err := h.accountClient.Deposit(r.Context(), &accountpb.DepositRequest{
 		AccountId: req.AccountId,
 		Amount:    req.Amount,
@@ -196,6 +292,9 @@ func (h *GatewayHandler) IssueCard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account id is required", http.StatusBadRequest)
 		return
 	}
+	if !h.authorizeAccount(w, r, accountID) {
+		return
+	}
 	grpcResp, err := h.accountClient.IssueCard(r.Context(), &accountpb.IssueCardRequest{AccountId: accountID})
 	if err != nil {
 		handleGRPCErr(w, err)
@@ -212,6 +311,9 @@ func (h *GatewayHandler) GetCards(w http.ResponseWriter, r *http.Request) {
 	accountID := chi.URLParam(r, "accountId")
 	if accountID == "" {
 		http.Error(w, "account id is required", http.StatusBadRequest)
+		return
+	}
+	if !h.authorizeAccount(w, r, accountID) {
 		return
 	}
 	grpcResp, err := h.accountClient.GetCards(r.Context(), &accountpb.GetCardsRequest{AccountId: accountID})
@@ -233,6 +335,9 @@ func (h *GatewayHandler) BlockCard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "card id is required", http.StatusBadRequest)
 		return
 	}
+	if !h.authorizeCard(w, r, cardID) {
+		return
+	}
 	grpcResp, err := h.accountClient.BlockCard(r.Context(), &accountpb.BlockCardRequest{CardId: cardID})
 	if err != nil {
 		handleGRPCErr(w, err)
@@ -248,6 +353,9 @@ func (h *GatewayHandler) GetStatement(w http.ResponseWriter, r *http.Request) {
 	accountID := chi.URLParam(r, "id")
 	if accountID == "" {
 		http.Error(w, "account id is required", http.StatusBadRequest)
+		return
+	}
+	if !h.authorizeAccount(w, r, accountID) {
 		return
 	}
 	start := r.URL.Query().Get("start_date")
@@ -295,6 +403,9 @@ func (h *GatewayHandler) CreateTransfer(w http.ResponseWriter, r *http.Request) 
 	if key := strings.TrimSpace(r.Header.Get("X-Idempotency-Key")); key != "" {
 		req.IdempotencyKey = key
 	}
+	if !h.authorizeAccount(w, r, req.FromAccountId) {
+		return
+	}
 
 	grpcResp, err := h.paymentClient.CreatePayment(r.Context(), &paymentpb.CreatePaymentRequest{
 		IdempotencyKey: req.IdempotencyKey,
@@ -307,6 +418,13 @@ func (h *GatewayHandler) CreateTransfer(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	h.publishAudit(r, "", "TRANSFER_INITIATED", auditPayload(
+		"payment_id", grpcResp.GetPaymentId(),
+		"from_account_id", req.FromAccountId,
+		"to_account_id", req.ToAccountId,
+		"amount", req.Amount,
+		"idempotency_key", req.IdempotencyKey,
+	))
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(TransferResponse{
 		PaymentId: grpcResp.GetPaymentId(),

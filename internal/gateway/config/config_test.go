@@ -25,6 +25,7 @@ func TestLoad(t *testing.T) {
 		t.Setenv("GATEWAY_DB_URL", "")
 		t.Setenv("JWT_SECRET", "test-secret")
 		t.Setenv("JWT_TTL_SECONDS", "3600")
+		t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
 
 		cfg, err := Load()
 		if err != nil {
@@ -48,6 +49,9 @@ func TestLoad(t *testing.T) {
 		if cfg.JWTSecret != "test-secret" || cfg.JWTTTL.Seconds() != 3600 {
 			t.Fatalf("unexpected jwt config: secret=%q ttl=%v", cfg.JWTSecret, cfg.JWTTTL)
 		}
+		if cfg.RedisAddr != "127.0.0.1:6379" {
+			t.Fatalf("unexpected redis address %q", cfg.RedisAddr)
+		}
 		wantDB := "postgres://bank:secret@db.example:6543/accounts_db?sslmode=require"
 		if cfg.DBURL != wantDB {
 			t.Fatalf("expected %q, got %q", wantDB, cfg.DBURL)
@@ -63,6 +67,7 @@ func TestLoad(t *testing.T) {
 		t.Setenv("AUDIT_SERVICE_ADDR", "audit:60054")
 		t.Setenv("GATEWAY_DB_URL", "")
 		t.Setenv("JWT_SECRET", "")
+		t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
 
 		_, err := Load()
 		if err == nil {

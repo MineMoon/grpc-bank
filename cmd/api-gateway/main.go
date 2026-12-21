@@ -45,7 +45,14 @@ func main() {
 	}
 	defer dbPool.Close()
 
-	authSvc := auth.NewService(dbPool, cfg.JWTSecret, cfg.JWTTTL)
+	blacklist := auth.NewRedisBlacklist(cfg.RedisAddr)
+	if err := blacklist.Ping(ctx); err != nil {
+		log.Fatalf("redis blacklist error: %v", err)
+	}
+	defer func() { _ = blacklist.Close() }()
+
+	authSvc := auth.NewServiceWithBlacklist(dbPool, cfg.JWTSecret, cfg.JWTTTL, blacklist)
+	ownerLookup := auth.NewAccountOwnerStore(dbPool)
 
 	accConn, err := grpc.NewClient(cfg.AccountServiceAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -75,7 +82,7 @@ func main() {
 	defer func() { _ = auditConn.Close() }()
 	auditClient := auditpb.NewAuditServiceClient(auditConn)
 
-	h := handler.NewGatewayHandlerWithDeps(accClient, payClient, reportClient, auditservice.NewAsyncPublisher(auditpublisher.NewGRPCPublisher(auditClient)), authSvc)
+	h := handler.NewGatewayHandlerWithDeps(accClient, payClient, reportClient, auditservice.NewAsyncPublisher(auditpublisher.NewGRPCPublisher(auditClient)), authSvc, ownerLookup)
 	r := handler.NewRouterWithAuth(h, authSvc)
 
 	srv := &http.Server{

@@ -26,6 +26,13 @@ func NewRouterWithAuth(h *GatewayHandler, authSvc *auth.Service) *chi.Mux {
 			if authSvc != nil {
 				r.Use(auth.RequireAuth)
 			}
+			r.Post("/auth/logout", h.Logout)
+		})
+		r.Group(func(r chi.Router) {
+			if authSvc != nil {
+				r.Use(auth.RequireAuth)
+				r.Use(auth.RequireRole(auth.RoleClient, auth.RoleOperator, auth.RoleAdmin))
+			}
 			r.Post("/accounts", h.CreateAccount)
 			r.Get("/accounts/{id}", h.GetAccount)
 			r.Post("/accounts/deposit", h.Deposit)

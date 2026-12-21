@@ -9,15 +9,16 @@ import (
 )
 
 const (
-	httpPortKey     = "GATEWAY_HTTP_PORT"
-	accountAddrKey  = "ACCOUNT_SERVICE_ADDR"
-	paymentAddrKey  = "PAYMENT_SERVICE_ADDR"
-	reportAddrKey   = "REPORT_SERVICE_ADDR"
-	auditAddrKey    = "AUDIT_SERVICE_ADDR"
-	dbURLKey        = "GATEWAY_DB_URL"
-	databaseKey     = "ACCOUNTS_DB_NAME"
-	jwtSecretKey    = "JWT_SECRET"
+	httpPortKey      = "GATEWAY_HTTP_PORT"
+	accountAddrKey   = "ACCOUNT_SERVICE_ADDR"
+	paymentAddrKey   = "PAYMENT_SERVICE_ADDR"
+	reportAddrKey    = "REPORT_SERVICE_ADDR"
+	auditAddrKey     = "AUDIT_SERVICE_ADDR"
+	dbURLKey         = "GATEWAY_DB_URL"
+	databaseKey      = "ACCOUNTS_DB_NAME"
+	jwtSecretKey     = "JWT_SECRET"
 	jwtTTLSecondsKey = "JWT_TTL_SECONDS"
+	redisAddrKey     = "REDIS_ADDR"
 )
 
 type Config struct {
@@ -29,10 +30,11 @@ type Config struct {
 	DBURL              string
 	JWTSecret          string
 	JWTTTL             time.Duration
+	RedisAddr          string
 }
 
 func Load() (*Config, error) {
-	if err := env.Required(httpPortKey, accountAddrKey, paymentAddrKey, reportAddrKey, auditAddrKey, jwtSecretKey); err != nil {
+	if err := env.Required(httpPortKey, accountAddrKey, paymentAddrKey, reportAddrKey, auditAddrKey, jwtSecretKey, redisAddrKey); err != nil {
 		return nil, err
 	}
 	dbURL, err := env.DatabaseURL(dbURLKey, databaseKey)
@@ -54,5 +56,6 @@ func Load() (*Config, error) {
 		DBURL:              dbURL,
 		JWTSecret:          os.Getenv(jwtSecretKey),
 		JWTTTL:             ttl,
+		RedisAddr:          os.Getenv(redisAddrKey),
 	}, nil
 }
