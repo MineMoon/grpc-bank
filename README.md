@@ -1,15 +1,17 @@
 # grpc-bank
 
-Демонстрационный банковский сервис на Go: HTTP-шлюз, gRPC-сервисы и PostgreSQL с отдельными базами.
+Учебный банковский стенд на Go: HTTP-шлюз, пять gRPC/REST-сервисов, PostgreSQL, Redis, MinIO и Redpanda.
 
 ## Возможности
 
-- Создание счёта с уникальным номером вида `40817810` + 12 цифр; валюта по умолчанию `RUB`.
-- Один счёт на пользователя в каждой валюте: уникальный индекс `user_id` + `currency`, повтор возвращает `409`.
-- Пополнение счёта и перевод между счетами.
-- Перевод выполняется в одной транзакции с блокировкой строк `FOR UPDATE`; при недостатке средств возвращается `422`.
-- Идемпотентные платежи по `idempotency_key`: повтор с тем же ключом не создаёт второй перевод.
-- Баланс не может быть отрицательным (`CHECK (balance >= 0)`); деньги хранятся как `NUMERIC(18,4)` и `shopspring/decimal`, без `float`.
+- Вход по логину и паролю, JWT с ролями `CLIENT`, `OPERATOR`, `ADMIN`, blacklist токенов в Redis и выход с отзывом токена.
+- Счета и карты: создание счёта, пополнение, перевод, выпуск и блокировка карты.
+- Переводы идемпотентны по `X-Idempotency-Key` или полю `idempotency_key`.
+- Перевод выполняется в одной транзакции PostgreSQL с блокировкой строк `ORDER BY id FOR UPDATE`.
+- Выписки XLSX/PDF: период до 365 дней, чтение через роль только для чтения, кэш в MinIO на 24 часа.
+- Аудит действий пишется в таблицу с запретом `UPDATE` и `DELETE`.
+- События переводов публикуются в Kafka-топик, обрабатываются адаптером с дедупликацией и DLQ.
+- Логи в формате JSON, сквозной `X-Correlation-ID` передаётся от HTTP-шлюза к gRPC-сервисам.
 
 ## Архитектура
 
@@ -17,213 +19,155 @@
 Клиент
   │ HTTP :8080
   ▼
-api-gateway
-  ├── gRPC :50051 ──▶ account-service ──▶ PostgreSQL (accounts_db)
-  └── gRPC :50052 ──▶ payment-service ──▶ PostgreSQL (payments_db)
-                           │
-                           └── gRPC :50051 ──▶ account-service
+api-gateway ──▶ account-service      :50051 ──▶ accounts_db
+            ├──▶ payment-service     :50052 ──▶ payments_db
+            ├──▶ report-service      :50053 ──▶ payments_db (read-only роль)
+            └──▶ audit-service       :50054 ──▶ audit_db
+                       │
+                       └── Kafka/Redpanda: banking.transfers.v1 и DLQ
 ```
 
-- `account-service`: счета, пополнение и переводы.
-- `payment-service`: идемпотентные платежи; вызывает `account-service` для перевода.
-- `api-gateway`: REST поверх обоих gRPC-сервисов.
-- Один экземпляр PostgreSQL хранит две отдельные базы.
-
-## Структура репозитория
-
-| Путь | Что внутри |
-|---|---|
-| `cmd/account-service` | точка входа account-service |
-| `cmd/payment-service` | точка входа payment-service |
-| `cmd/api-gateway` | точка входа HTTP-шлюза |
-| `internal/account` | config, domain, repository, service и handler сервиса счетов |
-| `internal/payment` | те же слои для сервиса платежей |
-| `internal/gateway` | конфиг, DTO, обработчики и роутер шлюза |
-| `api/proto` | исходные описания gRPC |
-| `pkg/api` | сгенерированный Go-код (не редактировать вручную) |
-| `pkg/env` | загрузка `.env` и обязательных переменных |
-| `pkg/postgres` | создание пула pgx |
-| `migrations/accounts_db` | миграции базы счетов |
-| `migrations/payments_db` | миграции базы платежей |
-| `deployments` | docker-compose и скрипт создания баз |
-| `scripts` | запуск всех сервисов одной командой |
-| `.env.example` | шаблон конфигурации, копируется в `.env` |
-| `Makefile` | запуск, сборка, миграции и кодогенерация |
-| `AGENTS.md` | краткая памятка для ИИ-агентов |
-
-Юнит-тесты лежат рядом с пакетами в файлах `*_test.go`.
+Дополнительно поднимаются Redis для blacklist JWT и MinIO для файлов выписок. Все контейнеры описаны в `deployments/docker-compose.yml`.
 
 ## Требования
 
-- Go 1.26 или новее.
-- Docker и Docker Compose.
-- `golang-migrate` в `$(go env GOPATH)/bin/migrate`.
-- `protoc`, `protoc-gen-go` и `protoc-gen-go-grpc` только для `make proto`.
-
-Установка `golang-migrate`:
-
-```bash
-go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@latest
-```
-
-Если `migrate` установлен не в `$(go env GOPATH)/bin`, передайте путь явно: `make start MIGRATE="$(which migrate)"`.
+- Go 1.26 или новее. На этой машине Makefile сам находит Go в `~/.local/share/grpc-bank-tools/go/bin/go`.
+- Docker и Docker Compose. Нужны образы `postgres:16-alpine`, `redis:7-alpine`, `minio/minio:latest`, `redpandadata/redpanda:latest`.
+- Доступ к `/var/run/docker.sock`. Текущий пользователь не состоит в группе `docker`, поэтому запуск контейнеров здесь требует прав администратора.
+- `golang-migrate`, `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc`. Плагины и migrate ставит `make tools`; `protoc` должен быть в системе.
+- Сетевой доступ к `proxy.golang.org` при первой установке зависимостей и инструментов.
 
 ## Быстрый старт
 
-1. Создать конфигурацию. `make start` создаёт `.env` из `.env.example` автоматически, если файла нет. Чтобы заранее изменить значения, скопируйте шаблон вручную:
-   ```bash
-   cp .env.example .env
-   ```
-2. Поднять базу, применить миграции, собрать бинарники и запустить все сервисы:
-   ```bash
-   make start
-   ```
-   Команда поднимает Postgres, ждёт готовности, накатывает миграции, собирает `bin/account-service`, `bin/payment-service` и `bin/api-gateway`, затем запускает их по порядку. `Ctrl+C` останавливает сервисы; контейнер Postgres продолжает работать до `make down`.
-3. Создать два счёта. `user_id` должен быть UUID:
-   ```bash
-   curl -X POST http://localhost:8080/api/v1/accounts \
-     -H 'Content-Type: application/json' \
-     -d '{"user_id":"11111111-1111-1111-1111-111111111111","currency":"RUB"}'
-   ```
-   Ответ содержит `account_id`; его нужно использовать в следующих запросах.
-4. Пополнить счёт:
-   ```bash
-   curl -X POST http://localhost:8080/api/v1/accounts/deposit \
-     -H 'Content-Type: application/json' \
-     -d '{"account_id":"<UUID>","amount":"1000.00"}'
-   ```
-5. Перевести деньги:
-   ```bash
-   curl -X POST http://localhost:8080/api/v1/transfers \
-     -H 'Content-Type: application/json' \
-     -d '{"idempotency_key":"demo-1","from_account_id":"<UUID>","to_account_id":"<UUID>","amount":"10.00"}'
-   ```
+```bash
+make start
+```
+
+Команда создаст `.env` из шаблона, поднимет инфраструктуру, применит миграции, соберёт пять бинарников в `bin/` и запустит сервисы по порядку через `scripts/run.sh`. `Ctrl+C` остановит сервисы, контейнеры останутся до `make down`.
+
+Демо-пользователь из миграции: `demo` / `demo1234`.
+
+```bash
+TOKEN=$(curl -fsS -X POST http://127.0.0.1:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"login":"demo","password":"demo1234"}' | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+
+curl -fsS http://127.0.0.1:8080/api/v1/health
+
+curl -fsS -X POST http://127.0.0.1:8080/api/v1/accounts \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"currency":"RUB"}'
+```
+
+`user_id` для `CLIENT` берётся из токена, поэтому его можно не передавать. Проверка здоровья шлюза доступна также через `make smoke`.
 
 ## HTTP API
 
+Все пути начинаются с `/api/v1`.
+
 | Метод | Путь | Назначение |
 |---|---|---|
-| `POST` | `/api/v1/accounts` | создать счёт |
-| `GET` | `/api/v1/accounts/{id}` | получить счёт |
-| `POST` | `/api/v1/accounts/deposit` | пополнить счёт |
-| `POST` | `/api/v1/transfers` | создать перевод |
+| `GET` | `/health` | проверка шлюза |
+| `POST` | `/auth/login` | получить JWT |
+| `POST` | `/auth/logout` | отозвать JWT |
+| `POST` | `/accounts` | создать счёт |
+| `GET` | `/accounts/{id}` | получить счёт |
+| `POST` | `/accounts/deposit` | пополнить счёт |
+| `POST` | `/accounts/{accountId}/cards` | выпустить карту |
+| `GET` | `/accounts/{accountId}/cards` | список карт счёта |
+| `POST` | `/cards/{id}/block` | заблокировать карту |
+| `GET` | `/accounts/{id}/statement?start_date=...&end_date=...&format=xlsx` | выписка |
+| `POST` | `/transfers` | перевод |
 
-Суммы передаются строками, например `"1000.00"`. Внутри используется `shopspring/decimal` и `NUMERIC(18,4)`.
+Суммы передаются строками, например `"1000.00"`. Деньги хранятся как `NUMERIC(18,4)` и `shopspring/decimal`.
 
-Тела запросов и ответы:
+Клиент видит только свои счета и карты. Роли `OPERATOR` и `ADMIN` проходят проверку ролей на шлюзе. Заголовок `X-Correlation-ID` можно передать самому, иначе шлюз сгенерирует его.
 
-- `POST /api/v1/accounts` принимает `{"user_id":"<UUID>","currency":"RUB"}` и возвращает `201` с `{"account_id":"...","account_number":"..."}`. Пустая валюта заменяется на `RUB`. Повторный счёт для той же пары пользователь + валюта даёт `409`.
-- `GET /api/v1/accounts/{id}` возвращает `{"account_id","user_id","account_number","balance","currency"}` или `404`.
-- `POST /api/v1/accounts/deposit` принимает `{"account_id":"<UUID>","amount":"1000.00"}` и возвращает `{"status":"SUCCESS","balance_after":"..."}`.
-- `POST /api/v1/transfers` принимает `{"idempotency_key":"...","from_account_id":"<UUID>","to_account_id":"<UUID>","amount":"10.00"}` и возвращает `{"payment_id","status","created_at"}`; `created_at` в формате RFC3339.
-
-Коды ошибок шлюза: `400` для некорректного тела или аргументов, `404` для ненайденного счёта, `409` для существующего счёта, `422` для отклонённого перевода (в том числе недостатка средств и повторного использования ключа идемпотентности в статусе `PENDING` или `FAILED`), `500` для внутренних ошибок.
-
-Повторный перевод с уже успешным `idempotency_key` возвращает существующий платёж со статусом `SUCCESS` и не переводит деньги ещё раз.
+Коды ошибок: `400` за некорректное тело, `401` без токена, `403` при нехватке прав или чужом счёте, `404` если объект не найден, `409` при дублировании счёта, `422` при отклонённом переводе, `500` для внутренних ошибок.
 
 ## Конфигурация
 
-Все настройки читаются из переменных окружения. Каждый сервис при старте загружает `.env` из текущего каталога; путь можно переопределить через `ENV_FILE`. Уже заданные переменные окружения имеют приоритет над файлом. Значений по умолчанию в коде нет: обязательные переменные перечислены в `.env.example`.
+`.env` единственный источник настроек. Шаблон `.env.example` коммитится, `.env` нет. Makefile копирует шаблон, если файла нет, и не перезаписывает существующий файл. Переменные окружения имеют приоритет над файлом.
 
-| Переменная | Кто читает | Назначение |
-|---|---|---|
-| `POSTGRES_USER`, `POSTGRES_PASSWORD` | Postgres, сервисы, миграции | пользователь и пароль |
-| `POSTGRES_HOST`, `POSTGRES_PORT` | сервисы, миграции | адрес базы |
-| `POSTGRES_SSLMODE` | сервисы, миграции | режим SSL |
-| `ACCOUNTS_DB_NAME`, `PAYMENTS_DB_NAME` | Postgres, сервисы | имена баз |
-| `ACCOUNT_SERVICE_GRPC_PORT` | account-service | gRPC-порт |
-| `PAYMENT_SERVICE_GRPC_PORT` | payment-service | gRPC-порт |
-| `GATEWAY_HTTP_PORT` | api-gateway | HTTP-порт |
-| `ACCOUNT_SERVICE_ADDR` | payment-service, api-gateway | адрес account-service |
-| `PAYMENT_SERVICE_ADDR` | api-gateway | адрес payment-service |
-| `ACCOUNT_SERVICE_DB_URL`, `PAYMENT_SERVICE_DB_URL` | сервисы, миграции | полный DSN вместо сборки из `POSTGRES_*` (необязательно) |
-
-`Makefile` собирает DSN из `POSTGRES_*` и имён баз, поэтому смена пароля или порта в `.env` не требует правок в других файлах.
-
-`Makefile` подключает `.env` как фрагмент make-синтаксиса, поэтому значения должны быть без пробелов и символа `#`. Если файла нет, он создаётся из `.env.example` при любом запуске `make`.
-
-## База данных и миграции
-
-- `deployments/init.sh` создаёт базы из `ACCOUNTS_DB_NAME` и `PAYMENTS_DB_NAME` только при первой инициализации тома `pgdata`.
-- Если база потерялась, пересоздайте том: `make clean-db`, затем `make start`.
-- Миграции лежат отдельно для каждой базы: `migrations/accounts_db` и `migrations/payments_db`.
-- Новая миграция: пара файлов `<номер>_<имя>.up.sql` и `<номер>_<имя>.down.sql` в нужном каталоге.
-- `make migrate-up` применяет обе базы, `make migrate-down` откатывает обе.
-- Идентификаторы хранятся как `UUID`, суммы как `NUMERIC(18,4)`.
-- Идемпотентность платежей обеспечивает уникальный `transactions.idempotency_key`. Статусы: `PENDING`, `SUCCESS`, `FAILED`.
-
-## Генерация protobuf
-
-Исходники лежат в `api/proto`, сгенерированный код в `pkg/api` уже закоммичен. Меняйте `.proto` и выполняйте:
-
-```bash
-make proto
-```
-
-`make proto-clean` удаляет сгенерированный код.
-
-## Команды Makefile
-
-| Команда | Действие |
+| Переменная | Назначение |
 |---|---|
-| `make start` | поднять Postgres, применить миграции, собрать бинарники и запустить все сервисы |
-| `make run` | запустить собранные сервисы без миграций и пересборки |
-| `make infra` | поднять только Postgres и дождаться готовности |
-| `make build` | собрать три бинарника в `bin/` |
-| `make down` | остановить контейнеры |
-| `make reset` | перезапустить Postgres без потери данных и пересобрать бинарники |
-| `make clean` | удалить `bin/` (то же, что `clean-bin`) |
-| `make clean-bin` | удалить `bin/` |
-| `make clean-db` | удалить том `pgdata` |
-| `make clean-all` | удалить `bin/` и том `pgdata` |
-| `make migrate-up` | применить миграции |
-| `make migrate-down` | откатить все миграции |
-| `make proto` | перегенерировать Go-код из `.proto` |
-| `make proto-clean` | удалить сгенерированный код |
+| `POSTGRES_*` | пользователь, пароль, адрес и SSL базы |
+| `ACCOUNTS_DB_NAME`, `PAYMENTS_DB_NAME`, `AUDIT_DB_NAME` | имена баз |
+| `REPORT_DB_USER`, `REPORT_DB_PASSWORD` | роль только для чтения для report-service |
+| `REDIS_ADDR`, `REDIS_PORT` | Redis и порт контейнера |
+| `ACCOUNT_SERVICE_GRPC_PORT`, `PAYMENT_SERVICE_GRPC_PORT`, `REPORT_SERVICE_GRPC_PORT`, `AUDIT_SERVICE_GRPC_PORT`, `GATEWAY_HTTP_PORT` | порты сервисов |
+| `ACCOUNT_SERVICE_ADDR`, `PAYMENT_SERVICE_ADDR`, `REPORT_SERVICE_ADDR`, `AUDIT_SERVICE_ADDR` | адреса gRPC-сервисов |
+| `JWT_SECRET`, `JWT_TTL_SECONDS` | подпись и срок жизни JWT |
+| `KAFKA_BROKERS`, `KAFKA_TRANSFER_TOPIC`, `KAFKA_DLQ_TOPIC`, `KAFKA_CONSUMER_GROUP` | шина переводов и DLQ |
+| `S3_*` | MinIO, бакет и публичная база URL |
+| `*_DB_URL` | явные DSN вместо сборки из `POSTGRES_*` |
 
-## Недавние изменения
+Значения в `.env` не должны содержать пробелы и `#`, так как Makefile подключает файл как свой синтаксис.
 
-- Конфигурация перенесена в `.env`: сервисы загружают файл через `pkg/env`, `ENV_FILE` указывает другой путь, экспортированные переменные окружения имеют приоритет над файлом.
-- `make start` теперь создаёт `.env` из `.env.example`, поднимает Postgres, применяет миграции, собирает бинарники и запускает все три сервиса по порядку через `scripts/run.sh`.
-- `deployments/init.sh` создаёт `accounts_db` и `payments_db` из переменных `ACCOUNTS_DB_NAME` и `PAYMENTS_DB_NAME` при первой инициализации тома.
+## База и миграции
+
+- `deployments/init.sh` при первой инициализации тома `pgdata` создаёт `accounts_db`, `payments_db`, `audit_db` и роль `REPORT_DB_USER` с правом `SELECT`.
+- Миграции лежат в `migrations/accounts_db`, `migrations/payments_db` и `migrations/audit_db`.
+- `migrate-up` применяет все три каталога, `migrate-down` откатывает их в обратном порядке.
+- Если база или роль не появилась, удалите volumes: `make clean-db`, затем `make start`.
+- Идентификаторы хранятся как `UUID`, суммы как `NUMERIC(18,4)`.
 
 ## Проверка
 
-Юнит-тесты не требуют Postgres, Docker и запущенных сервисов.
-
 ```bash
+make check
 go build ./...
 go vet ./...
 go test ./...
 ```
 
-Один пакет или один тест:
+`make check` собирает бинарники, запускает `go vet` и юнит-тесты. Тесты не требуют Docker, PostgreSQL и запущенных сервисов. Один тест:
 
 ```bash
-go test ./internal/payment/service
 go test ./internal/payment/service -run TestPaymentServiceIdempotency -v
 ```
 
-Покрытие:
+Перед запуском на этой машине можно добавить Go в PATH:
 
 ```bash
-go test -cover ./...
+export PATH="$HOME/.local/share/grpc-bank-tools/go/bin:$PATH"
 ```
 
-Тесты покрывают сервисы, gRPC-обработчики, HTTP-шлюз, конфигурацию и разбор DSN. SQL-запросы, транзакции и блокировки в репозиториях не покрыты: для них нужен живой Postgres. Ручная проверка описана в разделе «Быстрый старт».
+## Команды Makefile
 
-## Известные ограничения
+| Команда | Действие |
+|---|---|
+| `make start` | инфраструктура, миграции, сборка и запуск всех сервисов |
+| `make run` | запуск уже собранных сервисов |
+| `make infra` | только контейнеры с ожиданием готовности |
+| `make build` | сборка пяти бинарников в `bin/` |
+| `make check` | сборка, vet и тесты |
+| `make smoke` | проверка `/api/v1/health` |
+| `make down` | остановить контейнеры |
+| `make reset` | перезапустить контейнеры и пересобрать бинарники |
+| `make clean-db` | удалить volumes базы и инфраструктуры |
+| `make clean-all` | удалить `bin/` и volumes |
+| `make migrate-up` / `make migrate-down` | миграции трёх баз |
+| `make proto` | перегенерировать код из `.proto` |
+| `make tools` | установить `migrate` и плагины protobuf локально |
 
-- Перевод между сервисами не является распределённой транзакцией: `payment-service` пишет строку `PENDING`, вызывает `account-service`, затем обновляет статус. Если обновление статуса упадёт, деньги уже будут переведены.
-- gRPC reflection включён в обоих сервисах для отладки.
-- Пароль из `.env.example` (`postgresadmin`) подходит только для локальной разработки.
-- CI отсутствует. Есть только юнит-тесты без Postgres; интеграционных тестов нет.
+Go и инструменты ищутся автоматически. При необходимости передайте пути явно: `make start GO=/path/to/go MIGRATE=/path/to/migrate`.
+
+## Ограничения
+
+- Перевод между payment-service и account-service не является распределённой транзакцией.
+- Read-only реплика PostgreSQL имитируется ролью с правом `SELECT` в том же экземпляре.
+- Адаптер АБС/СБП демонстрационный, реальные ISO 20022 и УФЭБС не реализованы.
+- Метрики производительности и SPA в этом репозитории отсутствуют. CI не настроен.
+- Runtime-проверка контейнеров на машине автора не выполнялась из-за прав доступа к Docker.
 
 ## Устранение неполадок
 
 | Проблема | Решение |
 |---|---|
-| `make start` падает с `migrate: command not found` | установить `golang-migrate` или передать путь: `make start MIGRATE="$(which migrate)"` |
-| `database ... does not exist` | проверить имена баз в `.env`, выполнить `make clean-db`, затем `make start` |
-| `connection refused` на порту 50051 или 50052 | запустить сервисы: `make run` |
-| Порт занят | изменить порт в `.env` |
+| `command not found: go` | добавить локальный Go в PATH или передать `GO=` |
+| `migrate: command not found` | `make tools` или `MIGRATE="$(which migrate)"` |
+| `permission denied` у Docker | добавить пользователя в группу `docker` или запускать с правами администратора |
+| `database ... does not exist` | `make clean-db`, затем `make start` |
+| порт занят | изменить порт в `.env` |
