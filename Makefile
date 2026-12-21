@@ -39,12 +39,12 @@ REPORT_SERVICE_DB_URL := $(if $(strip $(REPORT_SERVICE_DB_URL)),$(strip $(REPORT
 
 export
 
-.PHONY: start run infra down reset build clean clean-bin clean-db clean-all \
+.PHONY: start run infra report-role down reset build clean clean-bin clean-db clean-all \
 	migrate-up migrate-down proto proto-clean tools test vet fmt check smoke ps logs
 
 # 1. Запуск: поднимает инфраструктуру, накатывает миграции, собирает бинарники и запускает сервисы.
 #    Ctrl+C останавливает сервисы, контейнеры продолжают работать до make down.
-start: infra migrate-up build
+start: infra report-role migrate-up build
 	@./scripts/run.sh
 
 # 2. Запуск уже собранных сервисов без миграций и пересборки
@@ -54,6 +54,14 @@ run:
 # 3. Инфраструктура: PostgreSQL, Redis, MinIO и Redpanda; --wait ждёт healthcheck.
 infra:
 	$(DC) up -d --wait
+
+# 3a. Роль только для чтения: создаётся и на уже заполненном томе, и на чистом старте.
+report-role:
+	$(DOCKER) exec -i bank_postgres psql --username "$(POSTGRES_USER)" --dbname "$(PAYMENTS_DB_NAME)" \
+		-v report_user="$(REPORT_DB_USER)" \
+		-v report_password="$(REPORT_DB_PASSWORD)" \
+		-v postgres_user="$(POSTGRES_USER)" \
+		-v ON_ERROR_STOP=1 -f - < deployments/report_role.sql
 
 # 4. Остановка контейнеров
 down:

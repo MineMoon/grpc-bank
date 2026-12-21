@@ -9,6 +9,8 @@ services:
       ACCOUNTS_DB_NAME: ${ACCOUNTS_DB_NAME:?ACCOUNTS_DB_NAME is required, see .env.example}
       PAYMENTS_DB_NAME: ${PAYMENTS_DB_NAME:?PAYMENTS_DB_NAME is required, see .env.example}
       AUDIT_DB_NAME: ${AUDIT_DB_NAME:?AUDIT_DB_NAME is required, see .env.example}
+      REPORT_DB_USER: ${REPORT_DB_USER:?REPORT_DB_USER is required, see .env.example}
+      REPORT_DB_PASSWORD: ${REPORT_DB_PASSWORD:?REPORT_DB_PASSWORD is required, see .env.example}
     ports:
       - "${POSTGRES_PORT:?POSTGRES_PORT is required, see .env.example}:5432"
     volumes:

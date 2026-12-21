@@ -30,6 +30,7 @@ Go gRPC banking demo. Module `grpc-bank`; human-facing Russian runbook: `README.
 - `make start`: creates `.env` from `.env.example` when missing, starts the Docker stack, runs migrations, builds `bin/`, then launches all five services via `scripts/run.sh`. It blocks until Ctrl+C; containers keep running until `make down`.
 - `make run`: launches the already built services only (no migrations, no rebuild).
 - `make infra`: starts and waits for Postgres, Redis, MinIO, and Redpanda. `make smoke` checks `/api/v1/health`.
+- `make report-role`: applies `deployments/report_role.sql` inside `bank_postgres`; it is idempotent and also runs from `make start`, so read-only access works on existing volumes.
 - `make check`: builds binaries, runs `go vet`, and runs unit tests without Docker or a database.
 - Go, `migrate`, and protobuf plugins are discovered locally. Override with `GO=`, `MIGRATE=`, or run `make tools`. `protoc` must be installed system-wide.
 - Build without touching the DB: `make build`, or `go build -o bin/account-service ./cmd/account-service` (same for the other four binaries).

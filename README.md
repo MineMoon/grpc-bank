@@ -107,10 +107,11 @@ curl -fsS -X POST http://127.0.0.1:8080/api/v1/accounts \
 
 ## База и миграции
 
-- `deployments/init.sh` при первой инициализации тома `pgdata` создаёт `accounts_db`, `payments_db`, `audit_db` и роль `REPORT_DB_USER` с правом `SELECT`.
+- `deployments/init.sh` при первой инициализации тома `pgdata` создаёт `accounts_db`, `payments_db`, `audit_db` и роль `REPORT_DB_USER`.
+- `make start` перед миграциями выполняет `deployments/report_role.sql`: создаёт или обновляет роль и выдаёт `SELECT` на все таблицы `payments_db`. Это работает и на уже существующем томе.
 - Миграции лежат в `migrations/accounts_db`, `migrations/payments_db` и `migrations/audit_db`.
 - `migrate-up` применяет все три каталога, `migrate-down` откатывает их в обратном порядке.
-- Если база или роль не появилась, удалите volumes: `make clean-db`, затем `make start`.
+- Если база не появилась, удалите volumes: `make clean-db`, затем `make start`. Если не хватает только роли, достаточно `make report-role`.
 - Идентификаторы хранятся как `UUID`, суммы как `NUMERIC(18,4)`.
 
 ## Проверка
@@ -141,6 +142,7 @@ export PATH="$HOME/.local/share/grpc-bank-tools/go/bin:$PATH"
 | `make start` | инфраструктура, миграции, сборка и запуск всех сервисов |
 | `make run` | запуск уже собранных сервисов |
 | `make infra` | только контейнеры с ожиданием готовности |
+| `make report-role` | создать или обновить роль только для чтения в `payments_db` |
 | `make build` | сборка пяти бинарников в `bin/` |
 | `make check` | сборка, vet и тесты |
 | `make smoke` | проверка `/api/v1/health` |
