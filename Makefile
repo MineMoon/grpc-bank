@@ -57,11 +57,12 @@ infra:
 
 # 3a. Роль только для чтения: создаётся и на уже заполненном томе, и на чистом старте.
 report-role:
+	@sed -e "s/@@REPORT_USER@@/$(REPORT_DB_USER)/g" \
+	     -e "s/@@REPORT_PASSWORD@@/$(REPORT_DB_PASSWORD)/g" \
+	     -e "s/@@POSTGRES_USER@@/$(POSTGRES_USER)/g" \
+	     deployments/report_role.sql | \
 	$(DOCKER) exec -i bank_postgres psql --username "$(POSTGRES_USER)" --dbname "$(PAYMENTS_DB_NAME)" \
-		-v report_user="$(REPORT_DB_USER)" \
-		-v report_password="$(REPORT_DB_PASSWORD)" \
-		-v postgres_user="$(POSTGRES_USER)" \
-		-v ON_ERROR_STOP=1 -f - < deployments/report_role.sql
+		-v ON_ERROR_STOP=1 -f -
 
 # 4. Остановка контейнеров
 down:
