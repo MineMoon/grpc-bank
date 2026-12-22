@@ -23,27 +23,68 @@ api-gateway ──▶ account-service      :50051 ──▶ accounts_db
             ├──▶ payment-service     :50052 ──▶ payments_db
             ├──▶ report-service      :50053 ──▶ payments_db (read-only роль)
             └──▶ audit-service       :50054 ──▶ audit_db
-                       │
-                       └── Kafka/Redpanda: banking.transfers.v1 и DLQ
+                           │
+                           └── Kafka/Redpanda: banking.transfers.v1 и DLQ
 ```
 
 Дополнительно поднимаются Redis для blacklist JWT и MinIO для файлов выписок. Все контейнеры описаны в `deployments/docker-compose.yml`.
 
 ## Требования
 
-- Go 1.26 или новее. На этой машине Makefile сам находит Go в `~/.local/share/grpc-bank-tools/go/bin/go`.
+- Go 1.26 или новее. На этой машине Go устанавливается через `mise` (см. раздел «Установка инструментов»).
 - Docker и Docker Compose. Нужны образы `postgres:16-alpine`, `redis:7-alpine`, `bitnamilegacy/minio:latest`, `redpandadata/redpanda:latest`.
-- Доступ к `/var/run/docker.sock`. Текущий пользователь не состоит в группе `docker`, поэтому запуск контейнеров здесь требует прав администратора.
-- `golang-migrate`, `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc`. Плагины и migrate ставит `make tools`; `protoc` должен быть в системе.
+- Доступ к `/var/run/docker.sock`. Если пользователь не состоит в группе `docker`, запуск контейнеров требует прав администратора (`sudo`).
+- `golang-migrate`, `protoc`, `protoc-gen-go`, `protoc-gen-go-grpc`. Плагины и migrate ставятся через `make tools`; `protoc` должен быть в системе.
 - Сетевой доступ к `proxy.golang.org` при первой установке зависимостей и инструментов.
+
+## Установка инструментов (перед первым запуском)
+
+На этой машине Go и `migrate` устанавливаются через `mise`:
+
+```bash
+# Go
+mise install go@1.27.5
+mise use go@1.27.5
+
+# golang-migrate
+mise install gomigrate@4.20.1
+mise use gomigrate@4.20.1
+```
+
+После этого добавьте в `PATH`:
+
+```bash
+export PATH="$HOME/.local/share/mise/installs/go/1.27.5/bin:$PATH"
+export PATH="$HOME/.local/share/mise/installs/gomigrate/4.20.1/migrate:$PATH"
+```
+
+Или передавайте пути явно при вызове `make`:
+
+```bash
+make GO="$HOME/.local/share/mise/installs/go/1.27.5/bin/go" \
+     MIGRATE="$HOME/.local/share/mise/installs/gomigrate/4.20.1/migrate" \
+     check
+```
 
 ## Быстрый старт
 
+### Способ 1: одна команда (рекомендуется)
+
 ```bash
-make start
+./scripts/start.sh
 ```
 
-Команда создаст `.env` из шаблона, поднимет инфраструктуру, применит миграции, соберёт пять бинарников в `bin/` и запустит сервисы по порядку через `scripts/run.sh`. `Ctrl+C` остановит сервисы, контейнеры останутся до `make down`.
+Скрипт создаст `.env` из шаблона (если нет), поднимет инфраструктуру (PostgreSQL, Redis, MinIO, Redpanda), применит роль только для чтения, накатит миграции, соберёт пять бинарников в `bin/` и запустит все сервисы по порядку. Логи выводятся в консоль. Для остановки нажмите `Ctrl+C`, затем выполните `./scripts/stop.sh`.
+
+### Способ 2: через Makefile
+
+```bash
+make build                 # собрать бинарники
+make infra                 # поднять контейнеры Docker
+make report-role           # создать роль для чтения (report-service)
+make migrate-up            # накатить миграции трёх баз
+./scripts/run.sh           # запустить все 5 сервисов (Ctrl+C — остановить)
+```
 
 Демо-пользователь из миграции: `demo` / `demo1234`.
 
@@ -61,6 +102,17 @@ curl -fsS -X POST http://127.0.0.1:8080/api/v1/accounts \
 ```
 
 `user_id` для `CLIENT` берётся из токена, поэтому его можно не передавать. Проверка здоровья шлюза доступна также через `make smoke`.
+
+## Остановка и очистка
+
+| Команда | Действие |
+|---|---|
+| `Ctrl+C` | остановить запущенные сервисы (`scripts/run.sh` / `scripts/start.sh`) |
+| `./scripts/stop.sh` | остановить и удалить контейнеры Docker |
+| `./scripts/clean.sh` | полностью очистить проект: сервисы, контейнеры, volumes, `bin/` |
+| `make down` | остановить контейнеры Docker |
+| `make clean-db` | удалить volumes базы данных |
+| `make clean-all` | удалить `bin/` и volumes |
 
 ## HTTP API
 
@@ -132,7 +184,7 @@ go test ./internal/payment/service -run TestPaymentServiceIdempotency -v
 Перед запуском на этой машине можно добавить Go в PATH:
 
 ```bash
-export PATH="$HOME/.local/share/grpc-bank-tools/go/bin:$PATH"
+export PATH="$HOME/.local/share/mise/installs/go/1.27.5/bin:$PATH"
 ```
 
 ## Команды Makefile
@@ -156,20 +208,32 @@ export PATH="$HOME/.local/share/grpc-bank-tools/go/bin:$PATH"
 
 Go и инструменты ищутся автоматически. При необходимости передайте пути явно: `make start GO=/path/to/go MIGRATE=/path/to/migrate`.
 
+## Скрипты жизненного цикла
+
+| Скрипт | Действие |
+|---|---|
+| `scripts/start.sh` | полный запуск: `.env` → инфраструктура → роль → миграции → сборка → сервисы |
+| `scripts/stop.sh` | остановка и удаление контейнеров Docker |
+| `scripts/clean.sh` | полная очистка: сервисы, контейнеры, volumes, `bin/` |
+| `scripts/run.sh` | запуск 5 сервисов из `bin/` по порядку (используется `start.sh`) |
+
+## Демонстрация (Postman)
+
+Пошаговый сценарий для демонстрации работы всех эндпоинтов описан в `POSTMAN_DEMO.md`: логин, создание счёта, пополнение, перевод с `X-Idempotency-Key`, выпуск и блокировка карты, выписка, логаут.
+
 ## Ограничения
 
-- Перевод между payment-service и account-service не является распределённой транзакцией.
+- Перевод между payment-service и account-service не является распределённой транзакцией (PENDING → вызов → SUCCESS, откат не 수행ляется при ошибке обновления статуса).
 - Read-only реплика PostgreSQL имитируется ролью с правом `SELECT` в том же экземпляре.
 - Адаптер АБС/СБП демонстрационный, реальные ISO 20022 и УФЭБС не реализованы.
 - Метрики производительности и SPA в этом репозитории отсутствуют. CI не настроен.
-- Runtime-проверка контейнеров на машине автора не выполнялась из-за прав доступа к Docker.
 
 ## Устранение неполадок
 
 | Проблема | Решение |
 |---|---|
-| `command not found: go` | добавить локальный Go в PATH или передать `GO=` |
-| `migrate: command not found` | `make tools` или `MIGRATE="$(which migrate)"` |
-| `permission denied` у Docker | добавить пользователя в группу `docker` или запускать с правами администратора |
+| `command not found: go` | установить Go через mise или передать `GO=/path/to/go` |
+| `migrate: command not found` | установить `gomigrate` через mise или передать `MIGRATE=/path/to/migrate` |
+| `permission denied` у Docker | добавить пользователя в группу `docker` или запускать с `sudo` |
 | `database ... does not exist` | `make clean-db`, затем `make start` |
 | порт занят | изменить порт в `.env` |
